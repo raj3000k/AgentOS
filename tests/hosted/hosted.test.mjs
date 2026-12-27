@@ -145,6 +145,22 @@ test('saved workflow category persists through authenticated API without leaking
  const other={...user,uid:'b'.repeat(64),jti:'other-session'};await store.setJSON('sessions/'+other.jti,{uid:other.uid,expiresAt:Date.now()+60000});const otherCookie=`${cookieName(cfg)}=${await sign(other,cfg)}`;const empty=await handler(new Request(cfg.origin+'/api/agents',{headers:{cookie:otherCookie}}));assert.deepEqual((await empty.json()).items,[]);
 });
 
+test('saved agents update in place and removal is owner-scoped',async()=>{
+ const store=new Store(),handler=createHandler({storeFactory:()=>store,environment:{AGENTOS_SITE_URL:cfg.origin,AGENTOS_SESSION_SECRET:cfg.secret,GOOGLE_CLIENT_ID:cfg.clientId,GEMINI_API_KEY:cfg.key}});
+ const login=async(uid,jti)=>{const user={kind:'session',uid,jti,csrf:'csrf-'+jti,name:'Test',email:jti+'@example.com'};await store.setJSON('sessions/'+jti,{uid,expiresAt:Date.now()+60000});const cookie=`${cookieName(cfg)}=${await sign(user,cfg)}`;return {get:path=>handler(new Request(cfg.origin+'/api/'+path,{headers:{cookie}})),post:(path,data)=>handler(new Request(cfg.origin+'/api/'+path,{method:'POST',headers:{cookie,origin:cfg.origin,'content-type':'application/json','x-agentos-csrf':user.csrf},body:JSON.stringify(data)}))};};
+ const owner=await login('a'.repeat(64),'agent-owner'),other=await login('b'.repeat(64),'agent-other');
+ const {item}=await (await owner.post('agents',{agent:profile})).json();
+ const updated=await owner.post('agents',{id:item.id,agent:{...profile,name:'Renamed'}});assert.equal(updated.status,200);const body=await updated.json();assert.equal(body.item.name,'Renamed');assert.equal(body.item.createdAt,item.createdAt);assert.ok(body.item.updatedAt);
+ let items=(await (await owner.get('agents')).json()).items;assert.equal(items.length,1);assert.equal(items[0].name,'Renamed');
+ assert.equal((await other.post('agents',{id:item.id,agent:profile})).status,404);
+ assert.equal((await other.post('agents/remove',{id:item.id})).status,404);
+ assert.equal((await owner.post('agents',{id:'../escape',agent:profile})).status,400);
+ assert.equal((await owner.post('agents/remove',{id:'../escape'})).status,404);
+ assert.equal((await owner.post('agents/remove',{id:item.id})).status,200);
+ items=(await (await owner.get('agents')).json()).items;assert.deepEqual(items,[]);
+ assert.equal((await owner.post('agents/remove',{id:item.id})).status,404);
+});
+
 test('knowledge API requires auth and CSRF, scopes preview and removal by account',async()=>{
  const store=new Store(),environment={AGENTOS_SITE_URL:cfg.origin,AGENTOS_SESSION_SECRET:cfg.secret,GOOGLE_CLIENT_ID:cfg.clientId,GEMINI_API_KEY:cfg.key},handler=createHandler({storeFactory:()=>store,environment});
  const user={kind:'session',uid:'a'.repeat(64),jti:'knowledge-test',csrf:'csrf-test',name:'Test',email:'test@example.com'};await store.setJSON('sessions/'+user.jti,{uid:user.uid,expiresAt:Date.now()+60000});const cookie=`${cookieName(cfg)}=${await sign(user,cfg)}`;

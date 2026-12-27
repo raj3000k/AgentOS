@@ -7,6 +7,7 @@ import {dayKey,countClaims,EMBEDDING_USER_LIMIT} from '../lib/limits.mjs';
 import {agentProfile,createRun,getRun,publicRun,runStep,stopRun,generateBrief,browserReply} from '../lib/engine.mjs';
 import {randomUUID} from 'node:crypto';
 const headers={'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
+const agentId=value=>typeof value==='string'&&/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/.test(value);
 const send=(data,status=200,extra={})=>new Response(JSON.stringify(data),{status,headers:{...headers,...extra}});
 async function body(request){if(Number(request.headers.get('content-length')||0)>100000)throw new HTTPError(413,'Request too large.');if(!(request.headers.get('content-type')||'').startsWith('application/json'))throw new HTTPError(400,'Use a JSON request.');const text=await request.text();if(text.length>100000)throw new HTTPError(413,'Request too large.');try{return JSON.parse(text);}catch{throw new HTTPError(400,'Invalid JSON request.');}}
 export function createHandler({storeFactory=()=>getStore({name:'agentos-demo',consistency:'strong'}),environment=process.env,verifyGoogle,embeddingOptions={}}={}){return async request=>{
@@ -34,7 +35,12 @@ export function createHandler({storeFactory=()=>getStore({name:'agentos-demo',co
    const prefix=`users/${session.uid}/agents/`,{blobs}=await store.list({prefix});const items=await Promise.all(blobs.slice(0,30).map(row=>store.get(row.key,{type:'json'})));return send({items:items.filter(Boolean)});
   }
   if(path==='/api/agents'&&request.method==='POST'){
-   const input=await body(request),profile=agentProfile(input.agent),id=randomUUID(),prefix=`users/${session.uid}/agents/`,{blobs}=await store.list({prefix});if(blobs.length>=30)throw new HTTPError(400,'This demo supports up to 30 saved agents per user.');const item={id,...profile,createdAt:new Date().toISOString()};await store.setJSON(prefix+id,item);return send({item});
+   const input=await body(request),profile=agentProfile(input.agent),prefix=`users/${session.uid}/agents/`;
+   if(input.id!==undefined){if(!agentId(input.id))throw new HTTPError(400,'Unknown saved agent.');const existing=await store.get(prefix+input.id,{type:'json'});if(!existing)throw new HTTPError(404,'This saved agent no longer exists. Save it as a new agent.');const item={...existing,...profile,id:input.id,updatedAt:new Date().toISOString()};await store.setJSON(prefix+input.id,item);return send({item});}
+   const id=randomUUID(),{blobs}=await store.list({prefix});if(blobs.length>=30)throw new HTTPError(400,'This demo supports up to 30 saved agents per user. Remove one to save another.');const item={id,...profile,createdAt:new Date().toISOString()};await store.setJSON(prefix+id,item);return send({item});
+  }
+  if(path==='/api/agents/remove'&&request.method==='POST'){
+   const id=(await body(request)).id,key=`users/${session.uid}/agents/${id}`;if(!agentId(id)||!await store.get(key,{type:'json'}))throw new HTTPError(404,'This saved agent no longer exists.');await store.delete(key);return send({ok:true});
   }
   if(path==='/api/runs'&&request.method==='GET')return send({items:await listRuns(store,session.uid)});
   if(path==='/api/runs'&&request.method==='POST')return send(await createRun(store,session,await body(request),Date.now(),{...embeddingOptions,cfg}));
